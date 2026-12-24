@@ -3,7 +3,7 @@ on: [push, pull_request]
 jobs:
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -17,17 +17,18 @@ jobs:
           python3 mock/mock_services.py > mock.log 2>&1 &
           sleep 1
           N8N_BIN="$(command -v n8n)" scripts/run_local.sh > n8n.log 2>&1 &
-          for i in $(seq 1 600); do
+          for i in $(seq 1 300); do
             code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5678/webhook/doc-intake -H 'Content-Type: application/json' -d '{"text":"probe"}' || true)
             if [ -n "$code" ] && [ "$code" != "000" ] && [ "$code" != "404" ]; then echo "n8n ready after ${i}s (probe $code)"; break; fi
-            if [ $((i % 30)) -eq 0 ]; then echo "still waiting after ${i}s"; tail -3 n8n.log || true; fi
+            if [ $((i % 30)) -eq 0 ]; then echo "still waiting after ${i}s"; fi
             sleep 1
           done
+          echo "=== n8n.log ==="
+          cat n8n.log || true
+          echo "=== mock.log ==="
+          cat mock.log || true
+          echo "=== listening ==="
+          (ss -ltnp || true)
+          echo "=== n8n processes ==="
+          (ps aux | grep -i n8n | grep -v grep || true)
           python3 tests/run_tests.py
-      - name: n8n log
-        if: failure()
-        run: |
-          echo "--- n8n.log"; cat n8n.log || true
-          echo "--- mock.log"; cat mock.log || true
-          echo "--- listening sockets"; (ss -ltnp || true)
-          echo "--- processes"; (ps aux | grep -i -E "n8n|mock_services" | grep -v grep || true)
