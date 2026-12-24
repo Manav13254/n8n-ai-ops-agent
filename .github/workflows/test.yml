@@ -3,14 +3,25 @@ on: [push, pull_request]
 jobs:
   e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: {node-version: 22}
-      - run: npm i -g n8n@1.123.84
-      - run: python3 scripts/build_workflows.py && git diff --exit-code workflows
-      - run: |
+      - name: Install n8n
+        run: npm i -g n8n@1.123.84
+      - name: Workflow JSON matches the generator
+        run: python3 scripts/build_workflows.py && git diff --exit-code workflows
+      - name: End-to-end suite against a live n8n
+        run: |
           python3 mock/mock_services.py & sleep 1
           N8N_BIN=n8n scripts/run_local.sh > n8n.log 2>&1 &
-          sleep 60
+          for i in $(seq 1 180); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5678/webhook/doc-intake -H 'Content-Type: application/json' -d '{"text":"probe"}' || true)
+            if [ -n "$code" ] && [ "$code" != "000" ] && [ "$code" != "404" ]; then echo "n8n ready after ${i}s (probe $code)"; break; fi
+            sleep 1
+          done
           python3 tests/run_tests.py
+      - name: n8n log
+        if: failure()
+        run: cat n8n.log
