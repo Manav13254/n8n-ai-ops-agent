@@ -1,0 +1,16 @@
+name: workflow-tests
+on: [push, pull_request]
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: npm i -g n8n@1.123.84
+      - run: python3 scripts/build_workflows.py && git diff --exit-code workflows
+      - run: |
+          python3 mock/mock_services.py & sleep 1
+          N8N_BIN=n8n scripts/run_local.sh > n8n.log 2>&1 &
+          sleep 60
+          python3 tests/run_tests.py
