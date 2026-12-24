@@ -1,0 +1,44 @@
+# NOTE: written for a normal Docker host. The docker-compose file itself was NOT executed by the author
+# (the build sandbox has no Docker); the same workflows were tested on a plain n8n install (see README).
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment: {POSTGRES_USER: n8n, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-n8n_change_me}", POSTGRES_DB: n8n}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U n8n"], interval: 5s, retries: 10}
+  ollama:
+    image: ollama/ollama:latest
+    volumes: [ollama:/root/.ollama]
+    ports: ["11434:11434"]
+  ollama-pull:
+    image: ollama/ollama:latest
+    depends_on: [ollama]
+    environment: {OLLAMA_HOST: "http://ollama:11434"}
+    entrypoint: ["ollama", "pull", "${LLM_MODEL:-llama3.2:3b}"]
+    restart: "no"
+  n8n:
+    image: n8nio/n8n:latest
+    depends_on: {postgres: {condition: service_healthy}, ollama: {condition: service_started}}
+    ports: ["5678:5678"]
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_USER: n8n
+      DB_POSTGRESDB_PASSWORD: "${POSTGRES_PASSWORD:-n8n_change_me}"
+      DB_POSTGRESDB_DATABASE: n8n
+      N8N_ENCRYPTION_KEY: "${N8N_ENCRYPTION_KEY:?set in .env}"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      LLM_BASE_URL: "${LLM_BASE_URL:-http://ollama:11434/v1}"
+      LLM_MODEL: "${LLM_MODEL:-llama3.2:3b}"
+      SINK_URL: "${SINK_URL:-http://sink:9002/sink}"
+      ALERT_URL: "${ALERT_URL:-}"
+      AGENT_MAX_STEPS: "${AGENT_MAX_STEPS:-5}"
+    volumes: [n8ndata:/home/node/.n8n, ./workflows:/workflows:ro]
+  sink:   # tiny receiver standing in for Notion/Sheets/Slack so you can see delivered payloads: GET :9002/sink
+    image: python:3.12-alpine
+    command: ["python", "/app/mock_services.py"]
+    environment: {MOCK_HOST: "0.0.0.0"}
+    volumes: ["./mock:/app:ro"]
+    ports: ["9002:9002"]
+volumes: {pgdata: {}, ollama: {}, n8ndata: {}}
