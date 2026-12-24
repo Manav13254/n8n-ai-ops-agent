@@ -1,0 +1,224 @@
+{
+  "name": "04 Eval Harness (golden set)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "run-evals",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Manual / Webhook Start",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ],
+      "webhookId": "run-evals"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 2 * * *"
+            }
+          ]
+        }
+      },
+      "name": "Nightly Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst cases = JSON.parse($env.EVAL_CASES_JSON || 'null') || [\n {id:'inv-1', expect:'invoice', text:'Invoice #4471 from Acme Supplies for 2,340 USD, due 30 November. Please arrange payment.'},\n {id:'mtg-1', expect:'meeting_notes', text:'Meeting notes, product sync, 3 Oct. Priya will update the roadmap. Rahul to fix the login bug by Friday. Next sync Tuesday.'},\n {id:'sup-1', expect:'support_request', text:'Hi support, I cannot log in to my account since yesterday and the password reset email never arrives. Please help urgently.'},\n {id:'oth-1', expect:'other', text:'Reminder that the office plants get watered on Thursdays. Thanks everyone for keeping the kitchen tidy.'}\n];\nreturn cases.map(c => ({json: c}));\n"
+      },
+      "name": "Load Golden Cases",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.INTAKE_URL || 'http://localhost:5678/webhook/doc-intake' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({title: $json.id, text: $json.text, source: 'eval'}) }}",
+        "options": {
+          "timeout": 150000,
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "name": "Call Intake Pipeline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst rows = $input.all().map(i => i.json);\nconst cases = $('Load Golden Cases').all().map(i => i.json);\nconst results = rows.map((r, i) => {\n  const got = r.category || (r.body && r.body.category) || null;\n  return {id: cases[i].id, expected: cases[i].expect, got, pass: got === cases[i].expect};\n});\nconst passed = results.filter(r => r.pass).length;\nreturn [{json: {type: 'eval_report', total: results.length, passed, pass_rate: results.length ? +(passed/results.length).toFixed(3) : 0, results, ran_at: new Date().toISOString()}}];\n"
+      },
+      "name": "Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SINK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "name": "Publish Report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        280
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{json: $('Score').first().json}];"
+      },
+      "name": "Final Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "name": "Respond Report",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        280
+      ]
+    }
+  ],
+  "connections": {
+    "Manual / Webhook Start": {
+      "main": [
+        [
+          {
+            "node": "Load Golden Cases",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Nightly Schedule": {
+      "main": [
+        [
+          {
+            "node": "Load Golden Cases",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Golden Cases": {
+      "main": [
+        [
+          {
+            "node": "Call Intake Pipeline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Intake Pipeline": {
+      "main": [
+        [
+          {
+            "node": "Score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score": {
+      "main": [
+        [
+          {
+            "node": "Publish Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish Report": {
+      "main": [
+        [
+          {
+            "node": "Final Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final Report": {
+      "main": [
+        [
+          {
+            "node": "Respond Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "errhandler03"
+  },
+  "meta": {
+    "generator": "scripts/build_workflows.py"
+  }
+}
