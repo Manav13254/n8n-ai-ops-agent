@@ -51,7 +51,7 @@ Verified in the original build (October 2026; n8n 1.123.84 installed via npm, Li
 Not verified:
 - `docker-compose.yml` and the GitHub Actions file were written but not executed (no Docker in the build environment).
 - No Notion / Google Workspace / Slack nodes are used; delivery is via generic HTTP.
-- The end-to-end suite was not re-run when this repository was published (December 2026); the results above are from the original build.
+- The end-to-end suite was re-run when this repository was published (24 December 2026) and passed 17/17 again; the model results above are from the original build.
 - No load testing, authentication on the webhooks, or security review. Put it behind a reverse proxy with auth before exposing it.
 
 ## Layout
