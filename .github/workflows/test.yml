@@ -3,7 +3,7 @@ on: [push, pull_request]
 jobs:
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -17,10 +17,10 @@ jobs:
           python3 mock/mock_services.py > mock.log 2>&1 &
           sleep 1
           N8N_BIN="$(command -v n8n)" scripts/run_local.sh > n8n.log 2>&1 &
-          for i in $(seq 1 240); do
+          for i in $(seq 1 600); do
             code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5678/webhook/doc-intake -H 'Content-Type: application/json' -d '{"text":"probe"}' || true)
             if [ -n "$code" ] && [ "$code" != "000" ] && [ "$code" != "404" ]; then echo "n8n ready after ${i}s (probe $code)"; break; fi
-            if [ $((i % 20)) -eq 0 ]; then echo "still waiting after ${i}s"; tail -5 n8n.log || true; fi
+            if [ $((i % 30)) -eq 0 ]; then echo "still waiting after ${i}s"; tail -3 n8n.log || true; fi
             sleep 1
           done
           python3 tests/run_tests.py
