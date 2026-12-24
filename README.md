@@ -85,12 +85,12 @@ The `sink` service is a small Python receiver on port 9002 that records what was
 
 ```bash
 npm i -g n8n@1.123.84
-python3 mock/mock_services.py &          # mock LLM on :9001, sink on :9002
-N8N_BIN=n8n scripts/run_local.sh &       # imports and activates the workflows, n8n on :5678
+python3 mock/mock_services.py &           # mock LLM on :9001, sink on :9002
+N8N_BIN=n8n bash scripts/run_local.sh &   # imports and activates the workflows, n8n on :5678
 python3 tests/run_tests.py
 ```
 
-`run_local.sh` imports every workflow, activates all of them except the error handler, and starts n8n on port 5678 with a temporary user folder. Against a real model, point it at Ollama first:
+`run_local.sh` imports every workflow in one pass, activates all of them except the error handler, and starts n8n on port 5678 with a temporary user folder. Against a real model, point it at Ollama first:
 
 ```bash
 export LLM_BASE_URL=http://127.0.0.1:11434/v1 LLM_MODEL=llama3.2:3b
