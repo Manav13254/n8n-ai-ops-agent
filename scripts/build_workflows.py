@@ -138,7 +138,7 @@ c = conn(("Doc Intake Webhook","Validate Request"),("Validate Request","Request 
  ("Model Output OK?","Route By Category",0),("Model Output OK?","Build Dead Letter",1),
  ("Route By Category","Deliver To Sink"),("Deliver To Sink","Build Response"),("Build Response","Respond OK"),
  ("Build Dead Letter","Write Dead Letter"),("Write Dead Letter","Build Fail Response"),("Build Fail Response","Respond 502"))
-(OUT/"01-document-intake.json").write_text(json.dumps(wf("01 Document Intake (classify, extract, route)", n, c), indent=2))
+(OUT/"01-document-intake.json").write_text(json.dumps(wf("01 Document Intake (classify, extract, route)", n, c), indent=2) + "\n")
 
 # ---------------- 02 tool-using agent ----------------
 AGENT_INIT = r"""
@@ -219,7 +219,7 @@ n[5]["parameters"]["jsCode"] = n[5]["parameters"]["jsCode"].replace(
 c = conn(("Agent Webhook","Agent State"),("Agent State","Goal Valid?"),("Goal Valid?","LLM Step",0),("Goal Valid?","Respond 400",1),
  ("LLM Step","Interpret + Run Tool"),("Interpret + Run Tool","Done?"),("Done?","Build Result",0),("Build Result","Respond Result"),("Done?","LLM Step",1))
 # messages for LLM Step come from $json.messages (state carried through)
-(OUT/"02-tool-using-agent.json").write_text(json.dumps(wf("02 Tool-Using Agent (bounded loop)", n, c), indent=2))
+(OUT/"02-tool-using-agent.json").write_text(json.dumps(wf("02 Tool-Using Agent (bounded loop)", n, c), indent=2) + "\n")
 
 # ---------------- 03 error handler ----------------
 ERRFMT = r"""
@@ -234,7 +234,7 @@ n = [
    "jsonBody": "={{ JSON.stringify($json) }}", "options": {"timeout": 10000}}, [440,200], 4.2, retryOnFail=True, maxTries=3, waitBetweenTries=2000),
 ]
 c = conn(("Error Trigger","Format Alert"),("Format Alert","Send Alert"))
-(OUT/"03-error-handler.json").write_text(json.dumps(wf("03 Global Error Handler", n, c, True), indent=2))
+(OUT/"03-error-handler.json").write_text(json.dumps(wf("03 Global Error Handler", n, c, True), indent=2) + "\n")
 
 # ---------------- 04 evals ----------------
 CASES = r"""
@@ -271,5 +271,5 @@ n = [
 n[3]["parameters"]["options"]["response"]["response"]["responseFormat"] = "json"
 c = conn(("Manual / Webhook Start","Load Golden Cases"),("Nightly Schedule","Load Golden Cases"),("Load Golden Cases","Call Intake Pipeline"),
  ("Call Intake Pipeline","Score"),("Score","Publish Report"),("Publish Report","Final Report"),("Final Report","Respond Report"))
-(OUT/"04-eval-harness.json").write_text(json.dumps(wf("04 Eval Harness (golden set)", n, c), indent=2))
+(OUT/"04-eval-harness.json").write_text(json.dumps(wf("04 Eval Harness (golden set)", n, c), indent=2) + "\n")
 print("ok")
