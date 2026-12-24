@@ -1,0 +1,428 @@
+{
+  "name": "01 Document Intake (classify, extract, route)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "doc-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Doc Intake Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "doc-intake"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst b = $input.first().json.body || {};\nconst errors = [];\nif (typeof b.text !== 'string' || b.text.trim().length < 20) errors.push('text must be a string of at least 20 chars');\nif (typeof b.text === 'string' && b.text.length > 20000) errors.push('text exceeds 20000 chars');\nif (errors.length) return [{json: {valid: false, http_status: 400, error: 'invalid_request', details: errors}}];\nconst system = `You classify business documents and extract fields. Reply with ONLY a JSON object:\n{\"category\": \"invoice|meeting_notes|support_request|other\", \"summary\": \"<=40 words\", \"priority\": \"low|medium|high\", \"entities\": {\"people\": [], \"organizations\": [], \"amounts\": [], \"dates\": []}, \"action_items\": [{\"task\": \"\", \"owner\": \"\"}]}`;\nreturn [{json: {valid: true, request_id: 'req_' + Date.now().toString(36) + Math.random().toString(36).slice(2,6),\n  title: b.title || 'untitled', source: b.source || 'api', text: b.text, attempt: 1,\n  messages: [{role: 'system', content: system}, {role: 'user', content: `Title: ${b.title||''}\\n\\n${b.text}`}]}}];\n"
+      },
+      "name": "Validate Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "name": "Request Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {error: $json.error, details: $json.details} }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "name": "Respond 400",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LLM_BASE_URL }}/chat/completions",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({model: $env.LLM_MODEL, temperature: 0, response_format: {type: 'json_object'}, messages: $json.messages}) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "name": "LLM Classify + Extract",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Parses and schema-validates the model output. Never trusts the LLM blindly.\nconst ctx = $('Validate Request').first().json;\nconst resp = $input.first().json;\nconst CATS = ['invoice','meeting_notes','support_request','other'];\nconst PRI = ['low','medium','high'];\nfunction fail(reason) { return [{json: {...ctx, ok: false, reason, raw: resp.error ? String(resp.error.message||resp.error) : undefined}}]; }\nif (resp.error) return fail('llm_call_failed');\nlet content = resp?.choices?.[0]?.message?.content;\nif (typeof content !== 'string') return fail('empty_llm_response');\nconst m = content.match(/\\{[\\s\\S]*\\}/);               // tolerate prose / code fences around the JSON\nif (!m) return fail('no_json_in_response');\nlet o; try { o = JSON.parse(m[0]); } catch (e) { return fail('invalid_json'); }\nconst errs = [];\nif (!CATS.includes(o.category)) errs.push('category');\nif (typeof o.summary !== 'string' || !o.summary.trim()) errs.push('summary');\nif (!PRI.includes(o.priority)) errs.push('priority');\nif (!o.entities || typeof o.entities !== 'object') o.entities = {people:[],organizations:[],amounts:[],dates:[]};\nfor (const k of ['people','organizations','amounts','dates']) if (!Array.isArray(o.entities[k])) o.entities[k] = [];\nif (!Array.isArray(o.action_items)) o.action_items = [];\no.action_items = o.action_items.filter(a => a && typeof a.task === 'string' && a.task.trim()).map(a => ({task: a.task.trim(), owner: a.owner || 'unassigned'}));\nif (errs.length) return fail('schema_invalid:' + errs.join(','));\nreturn [{json: {...ctx, ok: true, result: o}}];\n"
+      },
+      "name": "Parse + Schema Validate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c2",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "name": "Model Output OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst d = $input.first().json, r = d.result;\nconst actions = {\n  invoice: {destination: 'finance_queue', action: 'create_payable_review'},\n  meeting_notes: {destination: 'notes_db', action: 'store_notes_and_create_tasks'},\n  support_request: {destination: 'support_queue', action: 'open_ticket'},\n  other: {destination: 'inbox_triage', action: 'manual_triage'}\n}[r.category];\nconst escalate = r.priority === 'high';\nreturn [{json: {...d, route: {...actions, escalate}, sink_payload: {\n  type: 'document_processed', request_id: d.request_id, title: d.title, source: d.source,\n  category: r.category, priority: r.priority, summary: r.summary, entities: r.entities,\n  action_items: r.action_items, destination: actions.destination, action: actions.action, escalate}}}];\n"
+      },
+      "name": "Route By Category",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SINK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.sink_payload) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "name": "Deliver To Sink",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        100
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst d = $('Route By Category').first().json;\nreturn [{json: {status: 'processed', request_id: d.request_id, category: d.result.category, priority: d.result.priority, summary: d.result.summary, action_items: d.result.action_items, route: d.route, delivered: !$input.first().json.error}}];\n"
+      },
+      "name": "Build Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst d = $input.first().json;\nreturn [{json: {type: 'dead_letter', request_id: d.request_id, title: d.title, reason: d.reason, text_preview: String(d.text).slice(0, 300), failed_at: new Date().toISOString()}}];\n"
+      },
+      "name": "Build Dead Letter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SINK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "name": "Write Dead Letter",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        320
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst d = $('Build Dead Letter').first().json;\nreturn [{json: {status: 'failed', request_id: d.request_id, reason: d.reason, note: 'stored in dead-letter sink'}}];\n"
+      },
+      "name": "Build Fail Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "name": "Respond 502",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        320
+      ]
+    }
+  ],
+  "connections": {
+    "Doc Intake Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Request": {
+      "main": [
+        [
+          {
+            "node": "Request Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request Valid?": {
+      "main": [
+        [
+          {
+            "node": "LLM Classify + Extract",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM Classify + Extract": {
+      "main": [
+        [
+          {
+            "node": "Parse + Schema Validate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse + Schema Validate": {
+      "main": [
+        [
+          {
+            "node": "Model Output OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Model Output OK?": {
+      "main": [
+        [
+          {
+            "node": "Route By Category",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route By Category": {
+      "main": [
+        [
+          {
+            "node": "Deliver To Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deliver To Sink": {
+      "main": [
+        [
+          {
+            "node": "Build Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Response": {
+      "main": [
+        [
+          {
+            "node": "Respond OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Dead Letter": {
+      "main": [
+        [
+          {
+            "node": "Write Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Dead Letter": {
+      "main": [
+        [
+          {
+            "node": "Build Fail Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Fail Response": {
+      "main": [
+        [
+          {
+            "node": "Respond 502",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "errhandler03"
+  },
+  "meta": {
+    "generator": "scripts/build_workflows.py"
+  }
+}
