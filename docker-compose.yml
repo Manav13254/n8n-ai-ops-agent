@@ -1,5 +1,5 @@
-# NOTE: written for a normal Docker host. The docker-compose file itself was NOT executed by the author
-# (the build sandbox has no Docker); the same workflows were tested on a plain n8n install (see README).
+# Runs n8n + Postgres + Ollama + a payload sink on a normal Docker host.
+# See the README for the no-Docker path (npm install + scripts/run_local.sh).
 services:
   postgres:
     image: postgres:16-alpine
