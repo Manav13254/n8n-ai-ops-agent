@@ -1,0 +1,275 @@
+{
+  "name": "02 Tool-Using Agent (bounded loop)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "agent",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Agent Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "agent"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst b = $input.first().json.body || {};\nif (typeof b.goal !== 'string' || b.goal.trim().length < 3) return [{json: {valid:false, http_status:400, error:'goal required'}}];\nconst system = `You are a task agent with tools. Each turn reply with ONLY one JSON object, either\n{\"tool\": \"<name>\", \"args\": {...}}  or  {\"final\": \"<answer>\"}.\nTools:\n- calculator {\"expression\": \"2*(3+4)\"}   arithmetic only\n- lookup_doc {\"id\": \"<doc id>\"}          fetch a document from the knowledge base\n- list_docs {}                           list available document ids and titles\nUse tools when needed, then give {\"final\": ...}. Max ${$env.AGENT_MAX_STEPS || 5} tool calls.`;\nreturn [{json: {valid:true, run_id:'run_'+Date.now().toString(36), goal:b.goal, step:0, trace:[],\n  messages:[{role:'system',content:system},{role:'user',content:b.goal}]}}];\n"
+      },
+      "name": "Agent State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "name": "Goal Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {error: $json.error} }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "name": "Respond 400",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LLM_BASE_URL }}/chat/completions",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({model: $env.LLM_MODEL, temperature: 0, response_format: {type: 'json_object'}, messages: $json.messages}) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "name": "LLM Step",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        260
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Interprets the model's reply, enforces the step budget, executes the chosen tool in a sandboxed Code node.\nconst prev = ($('Interpret + Run Tool').isExecuted ? $('Interpret + Run Tool').last().json : $('Agent State').first().json);\nconst resp = $input.first().json;\nconst max = parseInt($env.AGENT_MAX_STEPS || '5', 10);\nconst KB = {\n  'kb-001': {title: 'Refund policy', body: 'Refunds are issued within 14 days of purchase. Amounts over 500 USD need manager approval.'},\n  'kb-002': {title: 'Onboarding checklist', body: '1. Create accounts. 2. Assign mentor. 3. Schedule week-1 review. 4. Grant repo access.'},\n  'kb-003': {title: 'Pricing', body: 'Starter 29 USD/month, Team 99 USD/month, Enterprise on request.'}\n};\nconst state = {...prev};\nstate.step = (prev.step || 0) + 1;\nstate.messages = [...prev.messages];\nif (resp.error) return [{json: {...state, done: true, status: 'error', answer: null, reason: 'llm_call_failed'}}];\nconst content = resp?.choices?.[0]?.message?.content || '';\nconst m = content.match(/\\{[\\s\\S]*\\}/);\nlet act; try { act = m && JSON.parse(m[0]); } catch (e) { act = null; }\nstate.messages.push({role: 'assistant', content});\nif (!act) {\n  if (state.step >= max) return [{json: {...state, done: true, status: 'error', reason: 'unparseable_reply'}}];\n  state.messages.push({role: 'user', content: 'Invalid reply. Respond with ONLY a JSON object as specified.'});\n  state.trace = [...prev.trace, {step: state.step, error: 'unparseable'}];\n  return [{json: {...state, done: false}}];\n}\nif (act.final !== undefined) return [{json: {...state, done: true, status: 'ok', answer: String(act.final), trace: [...prev.trace, {step: state.step, final: true}]}}];\nif (state.step > max) return [{json: {...state, done: true, status: 'step_budget_exceeded', answer: null}}];\nlet out;\ntry {\n  if (act.tool === 'calculator') {\n    const ex = String(act.args?.expression || '');\n    if (!/^[0-9+\\-*/().%\\s]+$/.test(ex)) throw new Error('expression has disallowed characters');\n    out = String(Function('\"use strict\"; return (' + ex + ')')());\n  } else if (act.tool === 'lookup_doc') {\n    const d = KB[act.args?.id]; if (!d) throw new Error('unknown doc id');\n    out = JSON.stringify(d);\n  } else if (act.tool === 'list_docs') {\n    out = JSON.stringify(Object.entries(KB).map(([id, d]) => ({id, title: d.title})));\n  } else throw new Error('unknown tool: ' + act.tool);\n} catch (e) { out = 'TOOL_ERROR: ' + e.message; }\nstate.messages.push({role: 'user', content: `Tool result for ${act.tool}: ${out}`});\nstate.trace = [...prev.trace, {step: state.step, tool: act.tool, args: act.args, result: out.slice(0, 300)}];\nreturn [{json: {...state, done: false}}];\n"
+      },
+      "name": "Interpret + Run Tool",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c2",
+              "leftValue": "={{ $json.done }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "name": "Done?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $input.first().json; return [{json: {run_id: j.run_id, status: j.status, answer: j.answer ?? null, reason: j.reason, steps: j.step, trace: j.trace}}];"
+      },
+      "name": "Build Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "name": "Respond Result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1540,
+        160
+      ]
+    }
+  ],
+  "connections": {
+    "Agent Webhook": {
+      "main": [
+        [
+          {
+            "node": "Agent State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent State": {
+      "main": [
+        [
+          {
+            "node": "Goal Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Goal Valid?": {
+      "main": [
+        [
+          {
+            "node": "LLM Step",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM Step": {
+      "main": [
+        [
+          {
+            "node": "Interpret + Run Tool",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Interpret + Run Tool": {
+      "main": [
+        [
+          {
+            "node": "Done?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Done?": {
+      "main": [
+        [
+          {
+            "node": "Build Result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "LLM Step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Result": {
+      "main": [
+        [
+          {
+            "node": "Respond Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "errhandler03"
+  },
+  "meta": {
+    "generator": "scripts/build_workflows.py"
+  }
+}
